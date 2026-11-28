@@ -58,7 +58,7 @@ jobs:
           rm -rf third_party/whisper.cpp/models third_party/whisper.cpp/examples third_party/whisper.cpp/bindings third_party/ncnn/examples third_party/ncnn/benchmark third_party/ncnn/python third_party/ncnn/images
           echo 'org.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64' >> gradle.properties
       - name: Build Skia
-        run: tools/build_skia.sh
+        run: bash tools/build_skia.sh
       - name: Build FFamp's Xvid library
         run: third_party/FFamp/third_party/build_android.sh build/ffamp-android
       - name: Build the foss APK
