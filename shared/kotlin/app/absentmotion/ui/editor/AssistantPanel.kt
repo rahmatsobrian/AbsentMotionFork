@@ -172,7 +172,6 @@ private fun Settings(session: AssistantSession, onPick: () -> Unit, onDone: () -
             )
             Spacer(Modifier.width(8.dp))
             DialogPill(stringResource(R.string.assistant_choose_model), primary = true, editor = true, enabled = config.hasAddress && !config.keyMissing) {
-                if (session.models.isEmpty()) session.fetchModels(scope)
                 onPick()
             }
         }
@@ -205,6 +204,7 @@ private fun Settings(session: AssistantSession, onPick: () -> Unit, onDone: () -
 private fun ModelPicker(session: AssistantSession, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) { if (session.models.isEmpty()) session.fetchModels(scope) }
     val shown = session.models.filter { query.isBlank() || it.contains(query.trim(), ignoreCase = true) || session.modelLabels[it].orEmpty().contains(query.trim(), ignoreCase = true) }
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
