@@ -1,0 +1,442 @@
+package app.absentmotion.library
+
+import app.absentmotion.R
+import app.absentmotion.i18n.UiText
+import app.absentmotion.i18n.txt
+import app.absentmotion.platform.Context
+import app.absentmotion.ui.theme.Accents
+import app.absentmotion.ui.theme.Am
+import app.absentmotion.ui.theme.Palette
+import app.absentmotion.ui.theme.Themes
+import androidx.annotation.StringRes
+import org.json.JSONArray
+import org.json.JSONObject
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+class AppSettings(private val context: Context) {
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    val demoModeShown = context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+
+    private var previewQualityState by mutableStateOf(PreviewQuality.of(prefs.getString("previewQuality", null), prefs.getBoolean("lowQualityPreview", false)))
+    private var defaultLayerDurationState by mutableIntStateOf(prefs.getInt("defaultLayerDuration", 2))
+    private var sortByState by mutableStateOf(prefs.getString("sortBy", "date")!!)
+    private var audioResamplingState by mutableIntStateOf(prefs.getInt("audioResampling", 2))
+    private var demoModeState by mutableStateOf(prefs.getBoolean("demoMode", false))
+    private var loopingPlayState by mutableStateOf(prefs.getBoolean("loopingPlay", false))
+    private var countInState by mutableIntStateOf(prefs.getInt("playCountIn", 0).coerceIn(0, 3))
+    private var overwriteRecordingState by mutableStateOf(prefs.getBoolean("overwriteRecording", false))
+    private var askMobileDataState by mutableStateOf(prefs.getBoolean(app.absentmotion.platform.MobileData.KEY, true))
+
+    var askMobileData: Boolean
+        get() = askMobileDataState
+        set(value) { askMobileDataState = value; prefs.edit().putBoolean(app.absentmotion.platform.MobileData.KEY, value).apply() }
+    private var playbackSpeedState by mutableIntStateOf(prefs.getInt("playbackSpeed", 4).takeIf { it in listOf(1, 2, 4) } ?: 4)
+    private var xmlUploadState by mutableStateOf(prefs.getBoolean("xmlUpload", false))
+    private var vibrationState by mutableStateOf(prefs.getBoolean("trimLimitVibration", true))
+    private var basicTransformState by mutableStateOf(prefs.getBoolean("basicTransform", true))
+    private var rotate3dState by mutableStateOf(prefs.getBoolean("rotate3d", false))
+    private var rotateFreeState by mutableStateOf(prefs.getBoolean("rotateFree", false))
+    private var openGlState by mutableStateOf(prefs.getBoolean("graphicsOpenGl", false))
+    private var ffampState by mutableStateOf(prefs.getBoolean(app.absentmotion.media.FFAMP_PREF, false))
+    private var ffampAskedState by mutableStateOf(prefs.getBoolean("ffampAsked", false))
+
+    private var themeState by mutableStateOf(Themes.firstChoice(prefs.getString("theme", null), prefs.getInt("onboarding", 0), prefs.getBoolean("lookChosen", false)))
+    private var systemDarkState by mutableStateOf(app.absentmotion.platform.systemDark(context))
+    private var customThemeState by mutableStateOf(Themes.custom(context)?.let { it.name ?: "" })
+    private var accentState by mutableStateOf(prefs.getString("accent", null)?.toLongOrNull(16)?.toInt())
+    private var uiFontState by mutableStateOf(prefs.getString("uiFont", null))
+
+    private fun look(accent: Int? = accentState) = Accents.apply(Themes.palette(context, themeState, systemDarkState), accent)
+
+    init {
+        if (!prefs.contains("theme")) prefs.edit().putString("theme", themeState).apply()
+        Am.palette = look()
+    }
+
+    var accent: Int?
+        get() = accentState
+        set(value) {
+            accentState = value
+            prefs.edit().putString("accent", value?.let(Integer::toHexString)).apply()
+            Am.palette = look()
+        }
+
+    fun showAccent(value: Int) { Am.palette = look(value) }
+
+    val themeAccent: androidx.compose.ui.graphics.Color get() = Themes.palette(context, themeState, systemDarkState).HomeAccent
+
+    var uiFont: String?
+        get() = uiFontState
+        set(value) { uiFontState = value; prefs.edit().putString("uiFont", value).apply() }
+
+    private var savedColoursState by mutableStateOf(
+        prefs.getString("savedColours", null)?.split(',')?.mapNotNull { it.toIntOrNull() } ?: listOf(0x264653, 0x2A9D8F, 0xE9C46A, 0xE76F51),
+    )
+
+    var previewQuality: PreviewQuality
+        get() = previewQualityState
+        set(value) { previewQualityState = value; prefs.edit().putString("previewQuality", value.name).apply() }
+
+    var defaultLayerDuration: Int
+        get() = defaultLayerDurationState
+        set(value) { defaultLayerDurationState = value; prefs.edit().putInt("defaultLayerDuration", value).apply() }
+
+    var audioResampling: Int
+        get() = audioResamplingState
+        set(value) { audioResamplingState = value; prefs.edit().putInt("audioResampling", value).apply() }
+
+    var demoMode: Boolean
+        get() = demoModeState && demoModeShown
+        set(value) { demoModeState = value; prefs.edit().putBoolean("demoMode", value).apply() }
+
+    var loopingPlay: Boolean
+        get() = loopingPlayState
+        set(value) { loopingPlayState = value; prefs.edit().putBoolean("loopingPlay", value).apply() }
+
+    var overwriteRecording: Boolean
+        get() = overwriteRecordingState
+        set(value) { overwriteRecordingState = value; prefs.edit().putBoolean("overwriteRecording", value).apply() }
+
+    var countIn: Int
+        get() = countInState
+        set(value) { countInState = value.coerceIn(0, 3); prefs.edit().putInt("playCountIn", countInState).apply() }
+
+    var playbackSpeed: Int
+        get() = playbackSpeedState
+        set(value) { playbackSpeedState = value.takeIf { it in listOf(1, 2, 4) } ?: 4; prefs.edit().putInt("playbackSpeed", playbackSpeedState).apply() }
+
+    var xmlUpload: Boolean
+        get() = xmlUploadState
+        set(value) { xmlUploadState = value; prefs.edit().putBoolean("xmlUpload", value).apply() }
+
+    var basicTransform: Boolean
+        get() = basicTransformState
+        set(value) { basicTransformState = value; prefs.edit().putBoolean("basicTransform", value).apply() }
+
+    var rotate3d: Boolean
+        get() = rotate3dState
+        set(value) { rotate3dState = value; prefs.edit().putBoolean("rotate3d", value).apply() }
+
+    var rotateFree: Boolean
+        get() = rotateFreeState
+        set(value) { rotateFreeState = value; prefs.edit().putBoolean("rotateFree", value).apply() }
+
+    var openGl: Boolean
+        get() = openGlState
+        set(value) { openGlState = value; prefs.edit().putBoolean("graphicsOpenGl", value).apply() }
+
+    var ffamp: Boolean
+        get() = ffampState
+        set(value) { ffampState = value; prefs.edit().putBoolean(app.absentmotion.media.FFAMP_PREF, value).apply() }
+
+    var ffampAsked: Boolean
+        get() = ffampAskedState
+        set(value) { ffampAskedState = value; prefs.edit().putBoolean("ffampAsked", value).apply() }
+
+    var vibration: Boolean
+        get() = vibrationState
+        set(value) { vibrationState = value; prefs.edit().putBoolean("trimLimitVibration", value).apply() }
+
+    private var transitionInPreviewState by mutableStateOf(prefs.getBoolean("transitionInPreview", false))
+
+    var transitionInPreview: Boolean
+        get() = transitionInPreviewState
+        set(value) { transitionInPreviewState = value; prefs.edit().putBoolean("transitionInPreview", value).apply() }
+
+    private var androidEmojiState by mutableStateOf(prefs.getBoolean(app.absentmotion.fonts.FontLibrary.ANDROID_EMOJI, false))
+
+    var androidEmoji: Boolean
+        get() = androidEmojiState
+        set(value) { androidEmojiState = value; prefs.edit().putBoolean(app.absentmotion.fonts.FontLibrary.ANDROID_EMOJI, value).apply() }
+
+    private var previewCopiesState by mutableStateOf(prefs.getBoolean(app.absentmotion.media.VideoProxies.SETTING, true))
+
+    var previewCopies: Boolean
+        get() = previewCopiesState
+        set(value) {
+            previewCopiesState = value
+            prefs.edit().putBoolean(app.absentmotion.media.VideoProxies.SETTING, value).apply()
+            app.absentmotion.media.VideoProxies.settingChanged()
+        }
+
+    private var fullMotionBlurState by mutableStateOf(prefs.getBoolean("fullMotionBlur", false))
+    private var backgroundPreviewState by mutableStateOf(prefs.getBoolean("backgroundPreview", true))
+
+    var fullMotionBlur: Boolean
+        get() = fullMotionBlurState
+        set(value) { fullMotionBlurState = value; prefs.edit().putBoolean("fullMotionBlur", value).apply() }
+
+    var backgroundPreview: Boolean
+        get() = backgroundPreviewState
+        set(value) { backgroundPreviewState = value; prefs.edit().putBoolean("backgroundPreview", value).apply() }
+
+    private var highDetailModelsState by mutableStateOf(prefs.getBoolean("highDetailModels", false).also(::useModelDetail))
+
+    var highDetailModels: Boolean
+        get() = highDetailModelsState
+        set(value) { highDetailModelsState = value; useModelDetail(value); prefs.edit().putBoolean("highDetailModels", value).apply() }
+
+    private fun useModelDetail(high: Boolean) {
+        app.absentmotion.media.ModelDetail.budget.value = if (high) app.absentmotion.media.MODEL_HIGH_DETAIL_BUDGET else app.absentmotion.media.MODEL_TRIANGLE_BUDGET
+    }
+
+
+
+    private var keepMediaCopiesState by mutableStateOf(prefs.getBoolean("keepMediaCopies", true))
+    private var bundlesFolderState by mutableStateOf(prefs.getString("bundlesFolder", null))
+    private var videoFolderState by mutableStateOf(prefs.getString("videoFolder", null))
+    private var soundFolderState by mutableStateOf(prefs.getString("soundFolder", null))
+
+    var communityCreator: String
+        get() = prefs.getString("communityCreator", "").orEmpty()
+        set(value) { prefs.edit().putString("communityCreator", value).apply() }
+
+    var bundlesFolder: String?
+        get() = bundlesFolderState
+        set(value) { bundlesFolderState = value; prefs.edit().putString("bundlesFolder", value).apply() }
+
+    var videoFolder: String?
+        get() = videoFolderState
+        set(value) { videoFolderState = value; prefs.edit().putString("videoFolder", value).apply() }
+
+    var soundFolder: String?
+        get() = soundFolderState
+        set(value) { soundFolderState = value; prefs.edit().putString("soundFolder", value).apply() }
+
+    var keepMediaCopies: Boolean
+        get() = keepMediaCopiesState
+        set(value) { keepMediaCopiesState = value; prefs.edit().putBoolean("keepMediaCopies", value).apply() }
+
+    var soundView: app.absentmotion.audio.SoundView
+        get() = app.absentmotion.audio.SoundView.parse(prefs.getString("soundView", null))
+        set(value) { prefs.edit().putString("soundView", value.text).apply() }
+
+    private var weeklyBackupState by mutableStateOf(prefs.getBoolean("weeklyBackup", false))
+
+    var weeklyBackup: Boolean
+        get() = weeklyBackupState
+        set(value) { weeklyBackupState = value; prefs.edit().putBoolean("weeklyBackup", value).apply() }
+
+    private var checkUpdatesState by mutableStateOf(prefs.getBoolean("checkUpdates", true))
+    private var updatesAskedState by mutableStateOf(prefs.getBoolean("updatesAsked", false))
+
+    val checkUpdates: Boolean get() = checkUpdatesState
+    val updatesAsked: Boolean get() = updatesAskedState
+    val autoUpdateCheck: Boolean get() = updatesAskedState && checkUpdatesState
+
+    fun chooseUpdates(on: Boolean) {
+        checkUpdatesState = on
+        updatesAskedState = true
+        prefs.edit().putBoolean("checkUpdates", on).putBoolean("updatesAsked", true).apply()
+    }
+
+    private var newestVersionState by mutableStateOf(prefs.getString("newestVersion", null))
+    private var newestLinkState by mutableStateOf(prefs.getString("newestLink", null))
+
+    val newestVersion: String? get() = newestVersionState
+    val newestLink: String? get() = newestLinkState
+
+    fun rememberNewest(version: String, link: String) {
+        newestVersionState = version
+        newestLinkState = link
+        prefs.edit().putString("newestVersion", version).putString("newestLink", link).apply()
+    }
+
+    var lastAutoBackup: Long
+        get() = prefs.getLong("lastAutoBackup", 0L)
+        set(value) { prefs.edit().putLong("lastAutoBackup", value).apply() }
+
+    var autoBackupUri: String?
+        get() = prefs.getString("autoBackupUri", null)
+        set(value) { prefs.edit().putString("autoBackupUri", value).apply() }
+
+    var autoBackupFailed: Boolean
+        get() = prefs.getBoolean("autoBackupFailed", false)
+        set(value) { prefs.edit().putBoolean("autoBackupFailed", value).apply() }
+
+    var theme: String
+        get() = themeState
+        set(value) {
+            themeState = value
+            prefs.edit().putString("theme", value).apply()
+            if (value == Themes.SYSTEM) systemDarkState = app.absentmotion.platform.systemDark(context)
+            Am.palette = look()
+        }
+
+    var systemDark: Boolean
+        get() = systemDarkState
+        set(value) {
+            systemDarkState = value
+            if (themeState == Themes.SYSTEM) Am.palette = look()
+        }
+
+    val themes: List<Pair<String, UiText>>
+        get() = listOf(Themes.SYSTEM to txt(R.string.theme_system)) + Palette.BuiltIn.map { it.first to builtInThemeName(it.first) } +
+            listOfNotNull(customThemeState?.let { Themes.CUSTOM to if (it.isEmpty()) txt(R.string.theme_custom) else txt(R.string.theme_custom_named, it) })
+
+    val themeLabel: UiText get() = themes.firstOrNull { it.first == themeState }?.second ?: builtInThemeName(Themes.DEFAULT)
+
+    private fun builtInThemeName(id: String) = when (id) {
+        "Daylight" -> txt(R.string.theme_daylight)
+        "LightGreen" -> txt(R.string.theme_light_green)
+        "Dark" -> txt(R.string.theme_dark)
+        else -> txt(R.string.theme_light)
+    }
+
+    fun importTheme(text: String) {
+        val imported = Themes.import(context, text)
+        customThemeState = imported.name ?: ""
+        theme = Themes.CUSTOM
+    }
+
+    private var savedSizesState by mutableStateOf(SavedSizes.decode(prefs.getString("savedSizes", null)))
+    private var toolOrderState by mutableStateOf(app.absentmotion.ui.home.toolOrder(prefs.getString("toolOrder", null)?.split(',').orEmpty()))
+
+    var savedSizes: List<SavedSize>
+        get() = savedSizesState
+        set(value) { savedSizesState = value; prefs.edit().putString("savedSizes", SavedSizes.encode(value)).apply() }
+
+    var savedColours: List<Int>
+        get() = savedColoursState
+        set(value) { savedColoursState = value; prefs.edit().putString("savedColours", value.joinToString(",")).apply() }
+
+    var toolOrder: List<String>
+        get() = toolOrderState
+        set(value) {
+            val normalized = app.absentmotion.ui.home.toolOrder(value)
+            toolOrderState = normalized
+            prefs.edit().putString("toolOrder", normalized.joinToString(",")).apply()
+        }
+
+    private fun savedTools(key: String) = prefs.getString(key, null)?.split(',').orEmpty()
+    private fun knownTools(): Set<String> = if (prefs.contains("toolsKnown")) savedTools("toolsKnown").toSet() else app.absentmotion.ui.home.DefaultToolOrder.toSet() - "merge"
+    private var toolsHiddenState by mutableStateOf(
+        if (prefs.contains("toolsHidden")) app.absentmotion.ui.home.toolSet(savedTools("toolsHidden") + (app.absentmotion.ui.home.DefaultHiddenTools - knownTools()))
+        else app.absentmotion.ui.home.DefaultHiddenTools,
+    )
+    private var projectToolOrderState by mutableStateOf(app.absentmotion.ui.home.toolOrder(savedTools("projectToolOrder")))
+    private var projectToolsHiddenState by mutableStateOf(app.absentmotion.ui.home.toolSet(savedTools("projectToolsHidden")))
+
+    var toolsHidden: Set<String>
+        get() = toolsHiddenState
+        set(value) {
+            toolsHiddenState = app.absentmotion.ui.home.toolSet(value)
+            prefs.edit().putString("toolsHidden", toolsHiddenState.joinToString(",")).putString("toolsKnown", app.absentmotion.ui.home.DefaultToolOrder.joinToString(",")).apply()
+        }
+
+    var projectToolOrder: List<String>
+        get() = projectToolOrderState
+        set(value) { projectToolOrderState = app.absentmotion.ui.home.toolOrder(value); prefs.edit().putString("projectToolOrder", projectToolOrderState.joinToString(",")).apply() }
+
+    var projectToolsHidden: Set<String>
+        get() = projectToolsHiddenState
+        set(value) { projectToolsHiddenState = app.absentmotion.ui.home.toolSet(value); prefs.edit().putString("projectToolsHidden", projectToolsHiddenState.joinToString(",")).apply() }
+
+    var templateHints: Int
+        get() = prefs.getInt("templateHints", 0)
+        set(value) { prefs.edit().putInt("templateHints", value).apply() }
+
+    var lookChosen: Boolean
+        get() = prefs.getBoolean("lookChosen", false) || themeState != Themes.DEFAULT && themeState != Themes.SYSTEM
+        set(value) { prefs.edit().putBoolean("lookChosen", value).apply() }
+
+    var onboarding: Int
+        get() = prefs.getInt("onboarding", 0)
+        set(value) { prefs.edit().putInt("onboarding", value).apply() }
+
+    private var whatsNewSeenState by mutableStateOf(prefs.getString("whatsNewSeen", null))
+
+    var whatsNewSeen: String?
+        get() = whatsNewSeenState
+        set(value) { whatsNewSeenState = value; prefs.edit().putString("whatsNewSeen", value).apply() }
+
+    private var tutorialStepState by mutableStateOf(prefs.getString("tutorialStep", null))
+
+    var tutorialStep: String?
+        get() = tutorialStepState
+        set(value) { tutorialStepState = value; prefs.edit().putString("tutorialStep", value).apply() }
+
+    var tutorialProject: String?
+        get() = prefs.getString("tutorialProject", null)
+        set(value) { prefs.edit().putString("tutorialProject", value).apply() }
+
+    var tutorialAsk: Int
+        get() = prefs.getInt("tutorialAsk", 0)
+        set(value) { prefs.edit().putInt("tutorialAsk", value).apply() }
+
+    var sortBy: String
+        get() = sortByState
+        set(value) { sortByState = value; prefs.edit().putString("sortBy", value).apply() }
+
+    var newProject: NewProjectChoice
+        get() = NewProjectChoice(
+            prefs.getString("np.aspect", "1:1")!!, prefs.getInt("np.resolution", 1080),
+            prefs.getInt("np.customWidth", 1280), prefs.getInt("np.customHeight", 720),
+            prefs.getInt("np.fps", 60), prefs.getInt("np.background", 0),
+        )
+        set(v) = prefs.edit().putString("np.aspect", v.aspect).putInt("np.resolution", v.resolution)
+            .putInt("np.customWidth", v.customWidth).putInt("np.customHeight", v.customHeight)
+            .putInt("np.fps", v.fps).putInt("np.background", v.background).apply()
+
+    companion object {
+        val LAYER_DURATIONS = listOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 30, 45, 60)
+        fun vibrates(context: Context) = context.getSharedPreferences("settings", Context.MODE_PRIVATE).getBoolean("trimLimitVibration", true)
+    }
+}
+
+enum class PreviewQuality(val divisor: Int, @StringRes val label: Int) {
+    Full(1, R.string.settings_preview_full), Half(2, R.string.settings_preview_half), Quarter(4, R.string.settings_preview_quarter);
+
+    companion object {
+        fun of(stored: String?, draft: Boolean): PreviewQuality = entries.firstOrNull { it.name == stored } ?: if (draft) Half else Full
+    }
+}
+
+data class NewProjectChoice(
+    val aspect: String,
+    val resolution: Int,
+    val customWidth: Int,
+    val customHeight: Int,
+    val fps: Int,
+    val background: Int,
+)
+
+data class SavedSize(val name: String, val width: Int, val height: Int) {
+    val label get() = "$width × $height"
+}
+
+object SavedSizes {
+    const val MAX_NAME = 40
+
+    fun with(list: List<SavedSize>, name: String, width: Int, height: Int): List<SavedSize> {
+        val clean = name.trim().take(MAX_NAME).ifEmpty { "$width × $height" }
+        val size = SavedSize(clean, width, height)
+        return listOf(size) + list.filterNot { it == size }
+    }
+
+    fun renamed(list: List<SavedSize>, size: SavedSize, name: String): List<SavedSize> {
+        val clean = name.trim().take(MAX_NAME).ifEmpty { return list }
+        return list.map { if (it == size) it.copy(name = clean) else it }
+    }
+
+    fun without(list: List<SavedSize>, size: SavedSize): List<SavedSize> = list.filterNot { it == size }
+
+    fun encode(list: List<SavedSize>): String = JSONArray().also { array ->
+        list.forEach { array.put(JSONObject().put("n", it.name).put("w", it.width).put("h", it.height)) }
+    }.toString()
+
+    fun decode(text: String?): List<SavedSize> = runCatching {
+        val array = JSONArray(text ?: return emptyList())
+        (0 until array.length()).mapNotNull { i ->
+            runCatching {
+                val o = array.getJSONObject(i)
+                val w = o.getInt("w")
+                val h = o.getInt("h")
+                if (w in 1..8192 && h in 1..8192) SavedSize(o.getString("n"), w, h) else null
+            }.getOrNull()
+        }
+    }.getOrDefault(emptyList())
+}

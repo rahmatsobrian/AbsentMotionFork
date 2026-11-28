@@ -1,0 +1,582 @@
+package app.absentmotion.platform
+
+import android.os.Build
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.foundation.layout.fillMaxSize
+import app.absentmotion.R
+import app.absentmotion.export.exportCheck
+import app.absentmotion.i18n.txt
+
+import androidx.compose.ui.graphics.asImageBitmap as androidImageBitmap
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import kotlin.math.roundToInt
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.composed
+import androidx.compose.ui.input.pointer.isAltPressed
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isMetaPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.pointerInput
+import app.absentmotion.library.openableUri
+
+typealias Context = android.content.Context
+typealias Uri = android.net.Uri
+typealias Bitmap = android.graphics.Bitmap
+typealias BitmapFactory = android.graphics.BitmapFactory
+typealias Color = android.graphics.Color
+typealias Matrix = android.graphics.Matrix
+typealias Log = android.util.Log
+typealias LruCache<K, V> = android.util.LruCache<K, V>
+typealias SystemClock = android.os.SystemClock
+typealias ViewConfiguration = android.view.ViewConfiguration
+val LocalContext get() = androidx.compose.ui.platform.LocalContext
+fun Bitmap.asImageBitmap() = this.androidImageBitmap()
+
+fun xmlParser() = android.util.Xml.newPullParser().apply { runCatching { setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_DOCDECL, false) } }
+@androidx.compose.runtime.Composable
+fun BackHandler(enabled: Boolean = true, onBack: () -> Unit) = androidx.activity.compose.BackHandler(enabled, onBack)
+object ActivityResultContracts {
+    fun OpenDocument() = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    fun OpenMultipleDocuments() = androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()
+}
+@androidx.compose.runtime.Composable
+fun <I, O> rememberLauncherForActivityResult(contract: androidx.activity.result.contract.ActivityResultContract<I, O>, onResult: (O) -> Unit) =
+    androidx.activity.compose.rememberLauncherForActivityResult(contract, onResult)
+fun versionName(context: Context): String =
+    runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty()
+@androidx.compose.runtime.Composable
+fun appVersion(): String {
+    val context = LocalContext.current
+    return androidx.compose.runtime.remember { versionName(context) }
+}
+@androidx.compose.runtime.Composable
+fun SceneSurface(engine: app.absentmotion.engine.EngineThread, divisor: Int, size: androidx.compose.ui.unit.IntSize, modifier: androidx.compose.ui.Modifier, onView: (Any) -> Unit = {}) {
+    androidx.compose.ui.viewinterop.AndroidView(modifier = if (Build.VERSION.SDK_INT < 33) modifier.clipToBounds() else modifier, factory = { context ->
+        android.view.SurfaceView(context).apply {
+            onView(this)
+            engine.attach(this)
+            holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: android.view.SurfaceHolder) {}
+                override fun surfaceChanged(holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int) = engine.attach(this@apply, holder.surface)
+                override fun surfaceDestroyed(holder: android.view.SurfaceHolder) = engine.detach(holder.surface)
+            })
+        }
+    }, onRelease = { engine.forget(it) }, update = { view ->
+        if (divisor > 1 && size.width > 0) view.holder.setFixedSize((size.width / divisor).coerceAtLeast(1), (size.height / divisor).coerceAtLeast(1))
+        else view.holder.setSizeFromLayout()
+    })
+}
+
+typealias ContentResolver = android.content.ContentResolver
+typealias Toast = android.widget.Toast
+
+fun fontFamily(library: app.absentmotion.fonts.FontLibrary, name: String) = androidx.compose.ui.text.font.FontFamily(library.typeface(name))
+
+
+fun androidx.compose.ui.graphics.drawscope.DrawScope.drawLiveStroke(path: DrawPath, filled: Boolean, color: Int, width: Float, opacity: Float, matrix: Matrix, eraser: Boolean, softness: Float = 0f) {
+    drawIntoCanvas { canvas ->
+        val c = canvas.nativeCanvas
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        paint.color = if (eraser) 0x66FFFFFF else color
+        if (!eraser) paint.alpha = (paint.alpha * opacity).roundToInt().coerceIn(0, 255)
+        if (!filled) {
+            paint.style = android.graphics.Paint.Style.STROKE; paint.strokeWidth = width
+            paint.strokeCap = android.graphics.Paint.Cap.ROUND; paint.strokeJoin = android.graphics.Paint.Join.ROUND
+        }
+        if (softness > 0f) paint.maskFilter = android.graphics.BlurMaskFilter(softness / 0.57735f, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        c.save(); c.concat(matrix); c.drawPath(path.path.asAndroidPath(), paint); c.restore()
+    }
+}
+
+suspend fun slotPicture(context: Context, uri: String, video: Boolean): androidx.compose.ui.graphics.ImageBitmap? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    runCatching {
+        if (video) {
+            app.absentmotion.media.firstFrame(context, Uri.parse(openableUri(uri)), 288)
+        } else {
+            val resolver = context.contentResolver
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(Uri.parse(uri))?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val options = android.graphics.BitmapFactory.Options().apply { inSampleSize = Integer.highestOneBit((maxOf(bounds.outWidth, bounds.outHeight) / 288).coerceAtLeast(1)) }
+            resolver.openInputStream(Uri.parse(uri))?.use { BitmapFactory.decodeStream(it, null, options) }
+        }?.asImageBitmap()
+    }.getOrNull()
+}
+
+class MediaPicker(private val launchBlock: () -> Unit) { fun launch() = launchBlock() }
+@androidx.compose.runtime.Composable
+fun rememberVideosPicker(onResult: (List<Uri>) -> Unit): MediaPicker {
+    val context = LocalContext.current
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        uris.forEach { runCatching { context.contentResolver.takePersistableUriPermission(it, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+        onResult(uris)
+    }
+    return MediaPicker { launcher.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.VideoOnly)) }
+}
+@androidx.compose.runtime.Composable
+fun rememberMediaPicker(videoOnly: Boolean = false, imageOnly: Boolean = false, onResult: (Uri?) -> Unit): MediaPicker {
+    val context = LocalContext.current
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        onResult(uri)
+    }
+    val wanted = when {
+        videoOnly -> androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.VideoOnly
+        imageOnly -> androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+        else -> androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo
+    }
+    return MediaPicker { launcher.launch(androidx.activity.result.PickVisualMediaRequest(wanted)) }
+}
+class DocumentPicker(private val launchBlock: () -> Unit) { fun launch() = launchBlock() }
+@androidx.compose.runtime.Composable
+fun rememberDocumentPicker(onResult: (Uri?) -> Unit): DocumentPicker {
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument(), onResult)
+    return DocumentPicker { launcher.launch(arrayOf("*/*")) }
+}
+fun wheel(onScroll: (delta: androidx.compose.ui.geometry.Offset, at: androidx.compose.ui.geometry.Offset, zoom: Boolean) -> Unit): androidx.compose.ui.Modifier =
+    androidx.compose.ui.Modifier.composed {
+        val latest by androidx.compose.runtime.rememberUpdatedState(onScroll)
+        androidx.compose.ui.Modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    if (event.type != androidx.compose.ui.input.pointer.PointerEventType.Scroll) continue
+                    val change = event.changes.firstOrNull() ?: continue
+                    latest(change.scrollDelta, change.position, event.keyboardModifiers.isCtrlPressed)
+                    change.consume()
+                }
+            }
+        }
+    }
+
+fun previewWheel(onScroll: (delta: androidx.compose.ui.geometry.Offset, at: androidx.compose.ui.geometry.Offset, zoom: Boolean, alt: Boolean, shift: Boolean) -> Unit): androidx.compose.ui.Modifier =
+    androidx.compose.ui.Modifier.composed {
+        val latest by androidx.compose.runtime.rememberUpdatedState(onScroll)
+        androidx.compose.ui.Modifier.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    if (event.type != androidx.compose.ui.input.pointer.PointerEventType.Scroll) continue
+                    val change = event.changes.firstOrNull() ?: continue
+                    val keys = event.keyboardModifiers
+                    latest(change.scrollDelta, change.position, keys.isCtrlPressed || keys.isMetaPressed, keys.isAltPressed, keys.isShiftPressed)
+                    change.consume()
+                }
+            }
+        }
+    }
+
+fun makeBitmap(width: Int, height: Int): Bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+fun recycleBitmap(bitmap: Bitmap) = bitmap.recycle()
+fun encodeRgba(pixels: ByteArray, width: Int, height: Int, settings: app.absentmotion.export.ExportSettings, reuse: Bitmap?, out: java.io.OutputStream) {
+    val kind = settings.image
+    val source = if (kind.alpha) pixels else app.absentmotion.export.ImageEncode.flatten(pixels, settings.background, pixels)
+    if (kind == app.absentmotion.export.ImageKind.Bmp) return app.absentmotion.export.ImageEncode.bmp(source, width, height, out)
+    val bitmap = reuse ?: makeBitmap(width, height)
+    try {
+        bitmap.isPremultiplied = false
+        bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(source))
+        val format = when (kind) {
+            app.absentmotion.export.ImageKind.Jpeg -> android.graphics.Bitmap.CompressFormat.JPEG
+            app.absentmotion.export.ImageKind.Webp, app.absentmotion.export.ImageKind.WebpLossless -> webpFormat(kind == app.absentmotion.export.ImageKind.WebpLossless)
+            else -> android.graphics.Bitmap.CompressFormat.PNG
+        }
+        app.absentmotion.export.exportCheck(bitmap.compress(format, if (kind.lossy) settings.imageQuality else 100, out)) {
+            app.absentmotion.i18n.txt(R.string.export_error_encode_image, app.absentmotion.i18n.txt(kind.label))
+        }
+    } finally {
+        if (reuse == null) bitmap.recycle()
+    }
+}
+@androidx.compose.runtime.Composable
+fun ExportBars(dark: Boolean, running: Boolean) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val light = (if (dark) app.absentmotion.ui.theme.Am.DoneBg else app.absentmotion.ui.theme.Am.Card).luminance() > 0.5f
+    val floating = !dark && app.absentmotion.ui.editor.isTablet(androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp)
+    if (!floating) androidx.compose.runtime.DisposableEffect(light) {
+        val activity = view.context as? androidx.activity.ComponentActivity
+        val before = SystemBars.cover
+        activity?.let { SystemBars.cover(it, light) }
+        onDispose { activity?.let { SystemBars.cover(it, before) } }
+    }
+    androidx.compose.runtime.DisposableEffect(running) { view.keepScreenOn = running; onDispose { view.keepScreenOn = false } }
+}
+internal const val MAX_SHARED_PICTURES = 500
+fun shareExport(context: Context, result: app.absentmotion.export.ExportResult) {
+    val many = result.uris.size > 1
+    val send = if (many) android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, ArrayList(result.uris))
+        else android.content.Intent(android.content.Intent.ACTION_SEND).putExtra(android.content.Intent.EXTRA_STREAM, result.uris.first())
+    send.setType(if (many) "image/*" else result.mime).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    fun tooMany() = Toast.makeText(context, context.getString(R.string.export_share_too_many, result.where), Toast.LENGTH_LONG).show()
+    if (many && result.uris.size > MAX_SHARED_PICTURES) return tooMany()
+    try {
+        context.startActivity(android.content.Intent.createChooser(send, null))
+    } catch (e: RuntimeException) {
+        if (!many) throw e
+        android.util.Log.w("AMShare", "cannot share ${result.uris.size} pictures at once", e)
+        tooMany()
+    }
+}
+@androidx.compose.runtime.Composable
+fun ExportMediaPreview(kind: app.absentmotion.export.ExportKind, uris: List<Uri>, large: Boolean = false, onTap: (() -> Unit)? = null) = app.absentmotion.ui.export.ExportMediaPreview(kind, uris, large, onTap)
+
+fun effectsMessageOnHome() = false
+
+private val exportJobs = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
+
+fun exportScope(own: kotlinx.coroutines.CoroutineScope): kotlinx.coroutines.CoroutineScope = exportJobs
+
+fun exportEngine(engine: app.absentmotion.engine.EngineThread): app.absentmotion.engine.EngineThread = engine.also(app.absentmotion.export.ExportEngine::exporting)
+
+fun exportDone(result: app.absentmotion.export.ExportResult) {}
+
+fun stagedExportDir(context: Context): java.io.File? = context.getExternalFilesDir(null)?.let { java.io.File(it, "export-staged") }
+
+fun stagedExportUri(context: Context, file: java.io.File): Uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file)
+
+suspend fun compressVideoOnDesktop(uri: String, job: app.absentmotion.tools.VideoJob, audio: Boolean, durationUs: Long, out: java.io.File, progress: (Float) -> Unit, startUs: Long = 0, endUs: Long = 0) = Unit
+
+suspend fun extractAudioOnDesktop(uri: String, job: app.absentmotion.tools.AudioJob, durationUs: Long, out: java.io.File, progress: (Float) -> Unit) = Unit
+
+suspend fun trimCopyOnDesktop(uri: String, startUs: Long, endUs: Long, out: java.io.File, progress: (Float) -> Unit) = Unit
+
+suspend fun mergeOnDesktop(uris: List<String>, clips: List<app.absentmotion.tools.MergeFacts>, job: app.absentmotion.tools.MergeJob, out: java.io.File, progress: (Float) -> Unit) = Unit
+
+object PlatformFeatures {
+    const val desktop = false
+    const val ai = true
+    const val aiFaces = true
+    const val camera = true
+    const val tools = true
+    const val userFiles = false
+    const val linkFolders = true
+    val ffamp = android.os.Process.is64Bit()
+}
+
+fun textFieldFocused(): Boolean = DeskTyping.active > 0
+
+fun systemDark(context: Context): Boolean =
+    context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
+
+@androidx.compose.runtime.Composable
+fun systemDarkLive(): Boolean = androidx.compose.foundation.isSystemInDarkTheme()
+
+fun androidx.compose.ui.Modifier.resizeCursor(horizontal: Boolean = true): androidx.compose.ui.Modifier = this
+
+@androidx.compose.runtime.Composable
+fun Hint(text: String, content: @androidx.compose.runtime.Composable () -> Unit) = content()
+
+@androidx.compose.runtime.Composable
+fun Hint(text: String, modifier: androidx.compose.ui.Modifier, content: @androidx.compose.runtime.Composable () -> Unit) = content()
+
+fun linkFolderLabel(): String = app.absentmotion.i18n.AppText.get(R.string.media_drive_add_folder)
+
+val NameLabelWindow = androidx.compose.ui.window.PopupProperties(android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+
+fun libraryFolderName(uri: android.net.Uri): String? = LinkedMediaTrees.folderName(uri)
+
+fun removeFromLibrary(uri: android.net.Uri, unlinkFolder: Boolean) {
+    if (unlinkFolder) LinkedMediaTrees.unlinkFor(uri)
+}
+
+fun linkMediaFolder() = LinkedMediaTrees.openPicker()
+
+fun libraryFilePath(uri: android.net.Uri): String = uri.path.orEmpty()
+
+fun libraryFolders(): List<String> = emptyList()
+
+fun pinnedLibraryFolders(): Set<String> = emptySet()
+
+fun pinLibraryFolder(path: String, pin: Boolean) {}
+
+fun unlinkLibraryFolder(path: String) {}
+
+fun revealLibraryFolder(path: String) {}
+
+fun revealFolderLabel(): String = ""
+
+internal const val CAPTION_MODEL_NAME = "ggml-small-q8_0.bin"
+internal const val CAPTION_MODEL_BYTES = 264_464_607L
+internal fun loadCaptionLibrary() {
+    val level = runCatching { app.absentmotion.engine.NativeEngine.captionCpuLevel() }
+        .getOrElse { captionCpuLevel(runCatching { java.io.File("/proc/cpuinfo").readText() }.getOrDefault("")) }
+    android.util.Log.i("AMCaptions", "caption library " + loadCaptionLibrary(level, System::loadLibrary))
+}
+internal fun loadCaptionLibrary(level: Int, load: (String) -> Unit): String {
+    for (name in listOf("whisper_jni_i8", "whisper_jni_fast").takeLast(level.coerceIn(0, 2))) try { load(name); return name } catch (_: UnsatisfiedLinkError) {}
+    load("whisper_jni")
+    return "whisper_jni"
+}
+internal fun captionCpuLevel(cpuinfo: String): Int {
+    val cores = cpuinfo.lineSequence().filter { it.startsWith("Features") }.map { it.substringAfter(':').trim().split(Regex("\\s+")).toSet() }.toList()
+    if (cores.isEmpty() || !cores.all { it.containsAll(listOf("asimddp", "asimdhp", "fphp", "atomics", "asimdrdm", "crc32")) }) return 0
+    return if (cores.all { "i8mm" in it }) 2 else 1
+}
+internal fun captionTextHeight(fonts: app.absentmotion.fonts.FontLibrary, text: String, font: String, size: Float, wrap: Int): Float {
+    val paint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = size * 3f; typeface = fonts.typeface(font) }
+    return android.text.StaticLayout.Builder.obtain(text, 0, text.length, paint, wrap).setAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
+        .setIncludePad(true).setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE).build().height.toFloat()
+}
+internal fun fontPreviewStyle() = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)
+
+internal fun readPreviewPixel(surface: Any?, x: Float, y: Float, complete: (Int?) -> Unit) {
+    val view = surface as? android.view.SurfaceView
+    val frame = view?.holder?.surfaceFrame
+    if (view == null || frame == null || frame.width() <= 0 || frame.height() <= 0) { complete(null); return }
+    val px = (x * frame.width()).toInt().coerceIn(0, frame.width() - 1)
+    val py = (y * frame.height()).toInt().coerceIn(0, frame.height() - 1)
+    val pixel = android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888)
+    runCatching {
+        android.view.PixelCopy.request(view, android.graphics.Rect(px, py, px + 1, py + 1), pixel, { result ->
+            complete(if (result == android.view.PixelCopy.SUCCESS) pixel.getPixel(0, 0) else null)
+        }, android.os.Handler(android.os.Looper.getMainLooper()))
+    }.onFailure { complete(null) }
+}
+
+internal fun captionDownloadDescription(context: Context, name: String, bytes: Long) =
+    context.getString(R.string.platform_caption_download, name, app.absentmotion.export.formatBytes(bytes))
+
+class Speech(context: Context) {
+    private val context = context.applicationContext
+    private val ready = kotlinx.coroutines.CompletableDeferred<Boolean>()
+    private val tts = android.speech.tts.TextToSpeech(this.context) { ready.complete(it == android.speech.tts.TextToSpeech.SUCCESS) }
+    private val pending = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<Boolean>>()
+    val noVoices = R.string.voice_none_offline
+
+    init {
+        tts.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+            override fun onStart(id: String?) {}
+            override fun onDone(id: String?) { id?.let { pending.remove(it) }?.complete(true) }
+            @Deprecated("Deprecated in Java") override fun onError(id: String?) { id?.let { pending.remove(it) }?.complete(false) }
+            override fun onError(id: String?, code: Int) { id?.let { pending.remove(it) }?.complete(false) }
+            override fun onStop(id: String?, interrupted: Boolean) { id?.let { pending.remove(it) }?.complete(false) }
+        })
+    }
+
+    suspend fun voices(): List<app.absentmotion.ui.editor.SpeechVoice> {
+        if (kotlinx.coroutines.withTimeoutOrNull(START_MS) { ready.await() } != true) return emptyList()
+        val usable = tts.voices.orEmpty().filter {
+            !it.isNetworkConnectionRequired && android.speech.tts.TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features
+        }
+        return usable.groupBy { it.locale.displayName }.flatMap { (language, list) ->
+            list.sortedBy { it.name }.mapIndexed { i, v -> app.absentmotion.ui.editor.SpeechVoice(v.name, context.getString(R.string.platform_voice_name, (i + 1).toString()), language) }
+        }
+    }
+
+    private fun use(voice: app.absentmotion.ui.editor.SpeechVoice, rate: Float, pitch: Float) {
+        tts.voices?.firstOrNull { it.name == voice.id }?.let { tts.voice = it }
+        tts.setSpeechRate(rate)
+        tts.setPitch(pitch)
+    }
+
+    fun preview(text: String, voice: app.absentmotion.ui.editor.SpeechVoice, rate: Float, pitch: Float) {
+        if (!ready.isCompleted || pending.isNotEmpty()) return
+        use(voice, rate, pitch)
+        tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "preview")
+    }
+
+    suspend fun toFile(text: String, voice: app.absentmotion.ui.editor.SpeechVoice, rate: Float, pitch: Float): Uri {
+        exportCheck(kotlinx.coroutines.withTimeoutOrNull(START_MS) { ready.await() } == true) { txt(R.string.platform_error_tts_unavailable) }
+        val file = app.absentmotion.ai.aiFile(context, "wav")
+        val id = java.util.UUID.randomUUID().toString()
+        val done = kotlinx.coroutines.CompletableDeferred<Boolean>().also { pending[id] = it }
+        try {
+            tts.stop()
+            use(voice, rate, pitch)
+            exportCheck(tts.synthesizeToFile(text, null, file, id) == android.speech.tts.TextToSpeech.SUCCESS) { txt(R.string.platform_error_voice) }
+            exportCheck(kotlinx.coroutines.withTimeoutOrNull(START_MS + 50L * text.length) { done.await() } == true && file.length() > 44) { txt(R.string.platform_error_voice) }
+        } catch (e: Throwable) {
+            pending.remove(id); tts.stop(); file.delete(); throw e
+        }
+        return androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+    }
+
+    fun close() = tts.shutdown()
+
+    companion object {
+        val MAX_CHARS = android.speech.tts.TextToSpeech.getMaxSpeechInputLength()
+        private const val START_MS = 60_000L
+    }
+}
+
+@androidx.compose.runtime.Composable
+fun DialogStatusBarIcons(darkIcons: Boolean) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.SideEffect {
+        val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window ?: return@SideEffect
+        androidx.core.view.WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = darkIcons
+    }
+}
+
+fun sheetDialogProperties() = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+
+@Suppress("DEPRECATION")
+internal fun webpFormat(lossless: Boolean) = when {
+    Build.VERSION.SDK_INT < 30 -> android.graphics.Bitmap.CompressFormat.WEBP
+    lossless -> android.graphics.Bitmap.CompressFormat.WEBP_LOSSLESS
+    else -> android.graphics.Bitmap.CompressFormat.WEBP_LOSSY
+}
+
+private val effectStills = object : android.util.LruCache<String, android.graphics.drawable.BitmapDrawable>(8 shl 20) {
+    override fun sizeOf(key: String, value: android.graphics.drawable.BitmapDrawable) = value.bitmap.allocationByteCount
+}
+
+@androidx.compose.runtime.Composable
+fun EffectPicture(catalog: app.absentmotion.effects.EffectCatalog, path: String?, scale: androidx.compose.ui.layout.ContentScale) {
+    val cached = androidx.compose.runtime.remember(path) { path?.let(effectStills::get) }
+    val drawable by androidx.compose.runtime.produceState<android.graphics.drawable.Drawable?>(null, catalog, path) {
+        if (cached == null) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { catalog.drawable(path) }
+            ?.also { if (path != null && it is android.graphics.drawable.BitmapDrawable) effectStills.put(path, it) }
+    }
+    androidx.compose.runtime.DisposableEffect(drawable) {
+        val shown = drawable
+        onDispose { if (Build.VERSION.SDK_INT >= 28) (shown as? android.graphics.drawable.AnimatedImageDrawable)?.stop() }
+    }
+    val d = cached ?: drawable
+    when {
+        Build.VERSION.SDK_INT >= 28 && d is android.graphics.drawable.AnimatedImageDrawable -> androidx.compose.ui.viewinterop.AndroidView({ android.widget.ImageView(it) },
+            androidx.compose.ui.Modifier.fillMaxSize().clipToBounds(), update = { v ->
+                v.scaleType = if (scale == androidx.compose.ui.layout.ContentScale.Crop) android.widget.ImageView.ScaleType.CENTER_CROP else android.widget.ImageView.ScaleType.FIT_CENTER
+                if (v.drawable !== d) {
+                    v.setImageDrawable(d)
+                    d.repeatCount = android.graphics.drawable.AnimatedImageDrawable.REPEAT_INFINITE
+                    d.start()
+                }
+            })
+        d is android.graphics.drawable.BitmapDrawable -> androidx.compose.foundation.Image(d.bitmap.asImageBitmap(), null, androidx.compose.ui.Modifier.fillMaxSize(), contentScale = scale)
+        else -> {}
+    }
+}
+
+private fun known(value: String?): String = value?.takeUnless { it == android.provider.MediaStore.UNKNOWN_STRING }.orEmpty()
+
+internal fun deviceSounds(context: Context): List<app.absentmotion.audio.DeviceAudio> {
+    val found = mutableListOf<app.absentmotion.audio.DeviceAudio>()
+    val collection = android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+    val place = if (Build.VERSION.SDK_INT >= 29) "relative_path" else "_data"
+    try {
+        context.contentResolver.query(collection, arrayOf("_id", "title", "_display_name", "duration", "date_added", "album", "artist", place),
+            "duration > 0", null, "date_added DESC, _id DESC")?.use { c ->
+            while (c.moveToNext()) {
+                val where = c.getString(7).orEmpty()
+                found += app.absentmotion.audio.DeviceAudio(android.content.ContentUris.withAppendedId(collection, c.getLong(0)).toString(),
+                    c.getString(1)?.takeIf { it.isNotBlank() } ?: c.getString(2) ?: "", c.getLong(3), c.getLong(4), c.getString(2) ?: "", known(c.getString(5)), known(c.getString(6)),
+                    if (Build.VERSION.SDK_INT >= 29) where.trimEnd('/') else where.substringBeforeLast('/', ""))
+            }
+        }
+    } catch (_: Exception) { }
+    val known = found.mapTo(HashSet()) { it.name to it.durationMs }
+    val linked = LinkedMediaTrees.listSounds(context).filterNot { it.name to it.durationMs in known }
+    return if (linked.isEmpty()) found else (found + linked).sortedByDescending { it.date }
+}
+
+fun revealDeskFile(uri: android.net.Uri) {}
+
+internal fun loadNoiseLibrary() { System.loadLibrary("amengine") }
+
+internal suspend fun desktopReverse(context: android.content.Context, layer: app.absentmotion.model.Layer, media: app.absentmotion.model.MediaDeclaration, progress: app.absentmotion.ai.AiProgress): app.absentmotion.ai.ReversedClip = error("Desktop only")
+
+internal suspend fun desktopVideoMatte(context: android.content.Context, layer: app.absentmotion.model.Layer, media: app.absentmotion.model.MediaDeclaration, side: Int, keep: List<app.absentmotion.ai.Tap>, progress: app.absentmotion.ai.AiProgress): app.absentmotion.ai.VideoMatte = error("Desktop only")
+
+internal fun loadAiLibrary() { System.loadLibrary("absent_ai") }
+
+internal suspend fun desktopRewriteVideo(context: android.content.Context, job: app.absentmotion.ai.VideoJob, progress: app.absentmotion.ai.AiProgress, work: app.absentmotion.ai.FrameWork): app.absentmotion.ai.AiMedia = error("Desktop only")
+
+internal suspend fun desktopClipSmooth(context: android.content.Context, engine: app.absentmotion.engine.EngineThread, layer: app.absentmotion.model.Layer, media: app.absentmotion.model.MediaDeclaration, fps: Int, smoothing: app.absentmotion.export.Smoothing, progress: app.absentmotion.ai.AiProgress): app.absentmotion.ai.AiMedia = error("Desktop only")
+
+internal fun desktopFaces(argb: IntArray, width: Int, height: Int, turn: Int): List<app.absentmotion.ai.FaceBox> = error("Desktop only")
+
+internal fun desktopCutout(handle: Long, bitmap: android.graphics.Bitmap, size: Int): Int = error("Desktop only")
+
+internal suspend fun desktopGifVideo(context: Context, uri: Uri): app.absentmotion.media.GifVideo? = null
+
+internal fun desktopFrameReader(context: Context, uri: String): app.absentmotion.media.DesktopFrameInput? =
+    app.absentmotion.media.MediaBackend.ffamp(context, Uri.parse(openableUri(uri)), "video/")?.softFrames(context, uri)
+
+fun rawFrameImage(rgba: ByteArray, width: Int, height: Int): androidx.compose.ui.graphics.ImageBitmap =
+    android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(premultiplied(rgba))) }.androidImageBitmap()
+
+internal fun premultiplied(rgba: ByteArray): ByteArray {
+    var i = 3
+    while (i < rgba.size && rgba[i] == (-1).toByte()) i += 4
+    if (i >= rgba.size) return rgba
+    val out = rgba.copyOf()
+    while (i < out.size) {
+        val a = out[i].toInt() and 0xFF
+        if (a != 255) for (c in i - 3 until i) out[c] = (((out[c].toInt() and 0xFF) * a + 127) / 255).toByte()
+        i += 4
+    }
+    return out
+}
+
+fun releaseFrameImage(image: androidx.compose.ui.graphics.ImageBitmap) = Unit
+
+fun videoDownloader(): app.absentmotion.tools.VideoFetcher = app.absentmotion.tools.VideoDownloader
+
+fun bundleStore(context: android.content.Context, folder: String?): app.absentmotion.export.ExportStore? =
+    folder?.let { app.absentmotion.export.TreeExport(context, android.net.Uri.parse(it)) }
+
+fun folderLabel(context: android.content.Context, folder: String): String {
+    val tree = android.net.Uri.parse(folder)
+    val id = runCatching { android.provider.DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return folder
+    if (tree.authority == "com.android.externalstorage.documents") {
+        val volume = id.substringBefore(':')
+        val path = id.substringAfter(':', "").trim('/')
+        val where = if (volume == "primary") null else runCatching {
+            context.getSystemService(android.os.storage.StorageManager::class.java).storageVolumes.firstOrNull { it.uuid.equals(volume, true) }?.getDescription(context)
+        }.getOrNull() ?: volume
+        return listOfNotNull(where, path.ifEmpty { null }).joinToString(" › ").ifEmpty { "/" }
+    }
+    val name = runCatching {
+        context.contentResolver.query(android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, id), arrayOf(android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull()
+    val provider = runCatching { context.packageManager.resolveContentProvider(tree.authority.orEmpty(), 0)?.loadLabel(context.packageManager)?.toString() }.getOrNull()
+    return listOfNotNull(provider, name).distinct().joinToString(" › ").ifEmpty { folder }
+}
+
+fun folderReachable(context: android.content.Context, folder: String): Boolean {
+    val tree = android.net.Uri.parse(folder)
+    if (context.contentResolver.persistedUriPermissions.none { it.uri == tree && it.isWritePermission }) return false
+    return runCatching {
+        val doc = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, android.provider.DocumentsContract.getTreeDocumentId(tree))
+        context.contentResolver.query(doc, arrayOf(android.provider.DocumentsContract.Document.COLUMN_FLAGS), null, null, null)
+            ?.use { it.moveToFirst() && (it.getInt(0) and android.provider.DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE) != 0 }
+    }.getOrNull() == true
+}
+
+fun forgetFolder(context: android.content.Context, folder: String) {
+    val tree = android.net.Uri.parse(folder)
+    context.contentResolver.persistedUriPermissions.filter { it.uri == tree }.forEach {
+        val flags = (if (it.isReadPermission) android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or (if (it.isWritePermission) android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+        runCatching { context.contentResolver.releasePersistableUriPermission(tree, flags) }
+    }
+}
+
+@androidx.compose.runtime.Composable
+fun rememberFolderPicker(start: String?, title: String, onPicked: (String) -> Unit): () -> Unit {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val launcher = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+            if (context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }) onPicked(uri.toString())
+        }
+    }
+    val initial = start?.let { runCatching { android.net.Uri.parse(it).let { tree -> android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, android.provider.DocumentsContract.getTreeDocumentId(tree)) } }.getOrNull() }
+        ?: android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents")
+    return { runCatching { launcher.launch(initial) }.onFailure { runCatching { launcher.launch(null) } } }
+}
+
+fun mediaTrouble(context: android.content.Context, uri: android.net.Uri): String? {
+    val format = runCatching {
+        app.absentmotion.media.openDemuxer(context, uri, "video/").run {
+            try { (0 until trackCount).map { getTrackFormat(it) }.firstOrNull { it.getString(android.media.MediaFormat.KEY_MIME)?.startsWith("video/") == true } } finally { release() }
+        }
+    }.getOrNull() ?: return null
+    val decodable = runCatching { app.absentmotion.media.decoderNames(format, anySize = true).isNotEmpty() }.getOrDefault(true) ||
+        runCatching { app.absentmotion.media.MediaBackend.rescue?.reads(context, uri, "video/") == true }.getOrDefault(false)
+    return if (decodable) null else context.getString(R.string.media_error_no_decoder)
+}
