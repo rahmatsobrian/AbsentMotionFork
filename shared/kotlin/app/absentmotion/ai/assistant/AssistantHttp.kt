@@ -30,7 +30,7 @@ internal object AssistantHttp {
         url: String,
         headers: Map<String, String>,
         body: String? = null,
-        readTimeoutMs: Int = 180_000,
+        readTimeoutMs: Int = 0,
     ): AssistantHttpReply = withContext(Dispatchers.IO) {
         MobileData.check()
         val opened = try {
