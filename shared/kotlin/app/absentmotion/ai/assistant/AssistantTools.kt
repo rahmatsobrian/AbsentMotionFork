@@ -49,11 +49,11 @@ internal class ToolFailure(message: String) : Exception(message)
 
 private fun fail(message: String): Nothing = throw ToolFailure(message)
 
-private fun JSONObject.text(key: String): String? = if (has(key) && !isNull(key)) opt(key).toString() else null
+private fun JSONObject.text(key: String): String? = if (has(key) && !isNull(key)) get(key).toString() else null
 
 private fun JSONObject.number(key: String): Float? {
     if (!has(key) || isNull(key)) return null
-    return when (val value = opt(key)) {
+    return when (val value = get(key)) {
         is Number -> value.toFloat()
         is String -> value.trim().toFloatOrNull()
         else -> null
@@ -64,7 +64,7 @@ private fun JSONObject.whole(key: String): Int? = number(key)?.toInt()
 
 private fun JSONObject.flag(key: String): Boolean? {
     if (!has(key) || isNull(key)) return null
-    return when (val value = opt(key)) {
+    return when (val value = get(key)) {
         is Boolean -> value
         is String -> value.trim().lowercase().let { if (it == "true") true else if (it == "false") false else null }
         else -> null
@@ -73,7 +73,7 @@ private fun JSONObject.flag(key: String): Boolean? {
 
 private fun JSONObject.layerId(key: String = "id"): Long {
     if (!has(key) || isNull(key)) fail("Missing '$key'")
-    return when (val value = opt(key)) {
+    return when (val value = get(key)) {
         is Number -> value.toLong()
         else -> value.toString().trim().toLongOrNull()
     } ?: fail("'$key' must be a layer id")
@@ -82,7 +82,7 @@ private fun JSONObject.layerId(key: String = "id"): Long {
 private fun JSONObject.ids(key: String): List<Long> {
     val array = optJSONArray(key) ?: fail("Missing '$key'")
     return List(array.length()) { index ->
-        when (val value = array.opt(index)) {
+        when (val value = array.get(index)) {
             is Number -> value.toLong()
             else -> value.toString().trim().toLongOrNull() ?: fail("'$key' must contain layer ids")
         }
