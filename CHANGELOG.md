@@ -6,6 +6,13 @@ All notable changes to AbsentMotion are listed here, newest first. The format fo
 Versions before 2.0.0 were never published or numbered. The entry for 1.0.0 stands for the feature set as it stood on
 2026-10-12.
 
+## [Unreleased]
+
+### Added
+
+#### AI
+- **AI design assistant** - an **AI** button in the editor opens a chat that can **design, lay out and animate** with the editor's own tools: text, shapes, SVG illustrations, gradients, borders, shadows, effects, keyframes, grouping and any layer by XML. It works with **OpenAI-compatible**, **Anthropic** and **Gemini** endpoints, with a custom endpoint, a model picker filled from the endpoint, an API key field and a **Test connection** button. It can render a preview of the canvas and fix its own work. Each request is one undo step.
+
 ## [5.3.2] - 2026-11-26
 
 ### Added
